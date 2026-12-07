@@ -148,6 +148,21 @@ async function initiatePaymentFlow(totalAmount, root) {
       break;
     }
 
+    // Toujours « non enregistré » malgré les ré-identifications : Hexapay tourne
+    // mais n'est plus identifié (popup d'identification fermée à la main, par
+    // exemple). On le redémarre une fois, puis on retente le paiement.
+    if (!payment.success && payment.error === 'Terminal not registered' && window.hexapay.restart) {
+      console.log('[Payment] 🔄 Terminal toujours non enregistré, redémarrage de Hexapay...');
+      const restart = await window.hexapay.restart('Terminal not registered');
+
+      if (restart?.success && restart.registered) {
+        console.log('[Payment] ✅ Hexapay redémarré et enregistré, nouvelle tentative de paiement');
+        payment = await window.hexapay.initiatePayment(totalAmount);
+      } else {
+        console.warn('[Payment] ⚠️ Redémarrage de Hexapay sans effet:', restart?.error || 'terminal toujours non enregistré');
+      }
+    }
+
     if (!payment.success) throw new Error(payment.error);
 
     // 4. Impression (2s simulation)

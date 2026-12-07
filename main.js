@@ -315,6 +315,11 @@ class HexapayWatchdog {
     this.isRunning = false;
     this.consecutiveFailures = 0;
     this.maxFailures = 3;
+
+    // Redémarrage forcé (hexapay.exe présent mais terminal « non enregistré »)
+    this.restarting = false;
+    this.lastRestartAt = 0;
+    this.restartCooldown = 5 * 60 * 1000; // 5 min minimum entre deux redémarrages forcés
   }
 
   async start() {
@@ -414,8 +419,105 @@ class HexapayWatchdog {
     }
   }
 
+  /**
+   * Redémarrage forcé de hexapay.exe.
+   *
+   * Cas visé : le processus tourne, donc check() ne voit rien, mais il répond
+   * « CBnotRegistered » à chaque paiement (popup d'identification fermée à la
+   * main, par exemple) et renvoyer CBinfos ne suffit pas à le ré-identifier.
+   * On le ferme, on le relance, puis on vérifie qu'il est de nouveau enregistré.
+   */
+  async restartHexapay(reason) {
+    if (process.platform !== 'win32') {
+      return { success: false, error: 'Redémarrage de hexapay.exe uniquement sur Windows' };
+    }
+
+    if (this.restarting) {
+      return { success: false, error: 'Redémarrage de hexapay.exe déjà en cours' };
+    }
+
+    // Pas plus d'un redémarrage forcé par période : si la licence est réellement
+    // invalide, on ne relance pas Hexapay à chaque tentative de paiement.
+    const sinceLastRestart = Date.now() - this.lastRestartAt;
+    if (this.lastRestartAt && sinceLastRestart < this.restartCooldown) {
+      logger.info('HEXAPAY', 'Redémarrage de hexapay.exe ignoré (déjà tenté récemment)', {
+        reason,
+        secondsSinceLastRestart: Math.round(sinceLastRestart / 1000)
+      });
+      return { success: false, skipped: true, error: 'Redémarrage déjà tenté récemment' };
+    }
+
+    const client = getHexapayClient();
+    if (client.paymentRequested || client.validationRequested) {
+      return { success: false, error: 'Paiement en cours' };
+    }
+
+    // Ne jamais fermer Hexapay si on ne sait pas le relancer
+    if (!fs.existsSync(HEXAPAY_EXE_PATH)) {
+      logger.error('HEXAPAY', 'Redémarrage impossible : hexapay.exe non trouvé', { path: HEXAPAY_EXE_PATH });
+      return { success: false, error: 'hexapay.exe non trouvé' };
+    }
+
+    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+    this.restarting = true;
+    this.lastRestartAt = Date.now();
+    logger.warn('HEXAPAY', 'Redémarrage de hexapay.exe', { reason });
+
+    try {
+      try {
+        await execAsync('taskkill /F /IM hexapay.exe');
+      } catch (err) {
+        // taskkill sort en erreur si le processus est déjà arrêté
+      }
+
+      // Attendre la fin réelle du processus (5 s maximum)
+      for (let i = 0; i < 10 && await this.isHexapayRunning(); i++) {
+        await sleep(500);
+      }
+
+      if (await this.isHexapayRunning()) {
+        logger.error('HEXAPAY', 'Redémarrage impossible : hexapay.exe ne se ferme pas', { reason });
+        return { success: false, error: 'hexapay.exe ne se ferme pas' };
+      }
+
+      const started = await this.startHexapay();
+      if (!started) {
+        return { success: false, error: 'hexapay.exe n\'a pas pu être relancé' };
+      }
+
+      // Laisser Hexapay s'identifier : CBinfos ferme les popups et renvoie l'état
+      let registered = false;
+      for (let attempt = 1; attempt <= 4 && !registered; attempt++) {
+        await sleep(2000);
+        const result = await client.CBInfos();
+        registered = result.success === true && result.registered === true;
+      }
+
+      if (registered) {
+        logger.info('HEXAPAY', 'hexapay.exe redémarré, terminal enregistré', { reason });
+      } else {
+        logger.error('HEXAPAY', 'hexapay.exe redémarré mais terminal toujours non enregistré', { reason });
+      }
+
+      return { success: true, registered };
+    } catch (err) {
+      logger.error('HEXAPAY', 'Erreur pendant le redémarrage de hexapay.exe', { reason, error: err.message });
+      return { success: false, error: err.message };
+    } finally {
+      this.restarting = false;
+    }
+  }
+
   async check() {
     if (!this.isRunning) return;
+
+    // Pendant un redémarrage forcé, le processus est absent quelques secondes :
+    // ne pas le compter comme une panne ni le lancer une seconde fois.
+    if (this.restarting) {
+      setTimeout(() => this.check(), this.checkInterval);
+      return;
+    }
 
     const running = await this.isHexapayRunning();
 
@@ -1237,6 +1339,16 @@ ipcMain.handle('hexapay:check-license', async () => {
   }
 });
 
+ipcMain.handle('hexapay:restart', async (event, reason) => {
+  log('debug', '🔌 IPC: restart called', { reason });
+  try {
+    return await watchdog.restartHexapay(reason || 'demande de la page paiement');
+  } catch (error) {
+    log('error', '❌ IPC: restart failed', { error: error.message });
+    return { success: false, error: error.message };
+  }
+});
+
 ipcMain.handle('hexapay:initiate-payment', async (event, amount) => {
   log('debug', '🔌 IPC: initiate-payment called', { amount });
   try {
@@ -1434,6 +1546,10 @@ app.whenReady().then(async () => {
         const result = await client.CBInfos();
         if (result.success) {
           log('info', `✅ CBinfos #${attempt} envoyé`, { registered: result.registered });
+          // Dernier essai : laisser une trace dans le journal de la borne
+          if (attempt === 4 && result.registered === false) {
+            logger.warn('HEXAPAY', 'Terminal non enregistré au démarrage de l\'application');
+          }
         } else {
           log('warn', `⚠️ CBinfos #${attempt} échoué`, { error: result.error });
         }

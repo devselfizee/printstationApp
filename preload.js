@@ -30,6 +30,10 @@ try {
     cancelPayment: async () => {
       console.log('[Preload] cancelPayment called');
       return await ipcRenderer.invoke('hexapay:cancel-payment');
+    },
+    restart: async (reason) => {
+      console.log('[Preload] restart called', reason);
+      return await ipcRenderer.invoke('hexapay:restart', reason);
     }
   });
 
