@@ -1497,6 +1497,15 @@ app.on('ready', async () => {
           });
         }
 
+        // Disque plein : le service de téléchargement prévient, l'écran affiche une popup
+        if (photoSystem.setDiskFullCallback) {
+          photoSystem.setDiskFullCallback(({ availableMB }) => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('app:error', { code: 'DISK_FULL', availableMB });
+            }
+          });
+        }
+
         // Démarrer les services de sync UNIQUEMENT si la config est complète
         if (configComplete) {
           console.log('[Main] → Démarrage des services de synchronisation');
@@ -4351,6 +4360,9 @@ async function updateOrderRemote(supabaseOrderId, email, localOrderId, optin = f
   }
 }
 
+// Contrainte d'unicité violée quand un participant est renvoyé une seconde fois par la même borne
+const PARTICIPANT_DUPLICATE_CONSTRAINT = 'participants_participant_id_kiosk_id_unique';
+
 /**
  * Utilitaire pour faire une requête HTTPS
  * @param {string} url - URL complète
@@ -4407,6 +4419,12 @@ function makeHttpsRequest(url, data, method = 'POST', customHeaders = {}, authTo
             console.warn('[HTTP] Réponse non-JSON, retour du texte brut');
             resolve(responseData);
           }
+        } else if (responseData.includes(PARTICIPANT_DUPLICATE_CONSTRAINT)) {
+          // Participant déjà enregistré pour cette borne : l'Edge Function répond 500 au lieu
+          // de 409, mais rien n'est bloqué. On n'écrit donc rien dans le journal, où cette
+          // ligne passait pour une panne ; l'appelant la traite comme « existe déjà ».
+          console.log(`[HTTP] ℹ️  Participant déjà existant (HTTP ${res.statusCode}), ignoré`);
+          reject(new Error(`HTTP ${res.statusCode}: ${responseData}`));
         } else {
           console.error(`[HTTP] ❌ Erreur HTTP ${res.statusCode}:`, responseData);
 

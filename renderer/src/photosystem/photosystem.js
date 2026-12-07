@@ -38,6 +38,14 @@ export function triggerParticipantSync(participantId, universeId, scannedUnivers
 }
 
 /**
+ * Définir le callback appelé quand un téléchargement échoue faute de place sur le disque
+ * (appelé par main.js, qui relaie l'alerte à l'écran)
+ */
+export function setDiskFullCallback(callback) {
+  downloadService.setDiskFullCallback(callback);
+}
+
+/**
  * ===== INITIALISATION =====
  */
 
@@ -318,5 +326,6 @@ export default {
   admin,
   setParticipantSyncCallback,
   triggerParticipantSync,
+  setDiskFullCallback,
   db, // Exposer le module db pour les opérations de commande
 };

@@ -78,6 +78,22 @@ let downloadStats = {
   lastUpdate: new Date(),
 };
 
+// Callback prévenant l'écran quand le disque est plein (injecté par main.js via photosystem)
+let onDiskFullCallback = null;
+
+export function setDiskFullCallback(callback) {
+  onDiskFullCallback = callback;
+}
+
+function notifyDiskFull(availableMB = null) {
+  if (!onDiskFullCallback) return;
+  try {
+    onDiskFullCallback({ availableMB });
+  } catch (error) {
+    console.error('[PhotoDownload] Erreur notification disque plein:', error.message);
+  }
+}
+
 /**
  * ============================================
  * DÉMARRAGE / ARRÊT DU SERVICE
@@ -338,6 +354,11 @@ async function downloadPhoto(queueItem) {
   try {
     const diskCheck = await checkDiskSpace();
     if (!diskCheck.hasSpace) {
+      // Une mesure qui échoue renvoie aussi hasSpace=false : on n'alerte l'écran que sur
+      // une mesure réelle, pour ne pas annoncer un disque plein qui ne l'est pas.
+      if (typeof diskCheck.availableMB === 'number') {
+        notifyDiskFull(Math.round(diskCheck.availableMB));
+      }
       await handleDownloadError(photoId, url, participantId, new Error('DISK_FULL'), 'DISK_FULL');
       return;
     }
@@ -395,6 +416,11 @@ async function downloadPhoto(queueItem) {
     logger.logPhotoDownloadSuccess(photoId, localPath, stats.size);
 
   } catch (error) {
+    // Le disque s'est rempli pendant l'écriture, malgré le contrôle préalable
+    if (error.code === 'ENOSPC') {
+      notifyDiskFull();
+    }
+
     await handleDownloadError(photoId, url, participantId, error, error.code || 'UNKNOWN');
 
     // Nettoyer le fichier partiel

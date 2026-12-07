@@ -18,6 +18,7 @@ import { showSetupModal } from './src/pages/setup.js';
 import { initInactivityTimer, startInactivityTimer, stopInactivityTimer } from './src/inactivity-timer.js';
 import { initNetworkStatus, checkInitialConnection } from './src/network-status.js';
 import { loadUniverseCodes } from './src/universes.js';
+import { initDiskFullAlert } from './src/disk-full-alert.js';
 
 // Note: stopAllPolls est exposé via window par photoDisplayService (chargé dans le main process)
 
@@ -341,6 +342,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Afficher la version dès que possible
   displayAppVersion();
+
+  // Alerte disque plein : branchée avant le contrôle réseau, qui peut interrompre l'initialisation
+  initDiskFullAlert();
 
   // ============================================
   // VÉRIFICATION CONNEXION INTERNET (BLOQUANTE)
