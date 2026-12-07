@@ -5146,21 +5146,24 @@ async function syncParticipantToRemote(participantId, universeId, scannedUnivers
       // Vérifier si c'est une erreur 409 (participant existe déjà)
       if (httpError.message && httpError.message.includes('409')) {
         console.log('[Participant] ℹ️  Participant existe déjà (409) - Continuation sans erreur');
-        logger.logSupabaseSync('PARTICIPANT_ALREADY_EXISTS', {
+        // WARN et non ERROR : le doublon est signalé, sans passer pour une panne
+        logger.warn('SUPABASE', 'PARTICIPANT_ALREADY_EXISTS', {
           participantId,
           universeId,
-          qrcode
+          qrcode,
+          note: 'Participant déjà enregistré pour cette borne, sans conséquence'
         });
         return { status: 'exists', message: 'Participant existe déjà' };
       }
       // Vérifier si c'est une erreur 500 avec duplicate key (bug Edge Function)
       if (httpError.message && httpError.message.includes('duplicate key')) {
         console.log('[Participant] ℹ️  Participant existe déjà (duplicate key) - Continuation sans erreur');
-        logger.logSupabaseSync('PARTICIPANT_ALREADY_EXISTS', {
+        // Même ligne WARN que pour le 409 ; le message SQL brut reste hors du journal
+        logger.warn('SUPABASE', 'PARTICIPANT_ALREADY_EXISTS', {
           participantId,
           universeId,
           qrcode,
-          note: 'Edge Function returned 500 instead of 409'
+          note: 'Participant déjà enregistré pour cette borne, sans conséquence (réponse 500 au lieu de 409)'
         });
         return { status: 'exists', message: 'Participant existe déjà' };
       }
