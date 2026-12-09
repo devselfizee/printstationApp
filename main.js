@@ -2220,6 +2220,45 @@ ipcMain.handle('admin:dashboard', async () => {
   }
 });
 
+/**
+ * Données du simulateur de scan : univers et participants, sans les statistiques photo.
+ *
+ * admin:dashboard lance une requête par participant pour ces statistiques ; sur une borne à
+ * 10 000 participants, le popup du simulateur mettait de longues secondes à s'ouvrir.
+ */
+ipcMain.handle('admin:simulator-data', async () => {
+  if (!photoSystemReady || !photoSystem?.db) {
+    return { status: 'error', error: 'PhotoSystem non disponible', universes: [], participants: [] };
+  }
+
+  try {
+    const universes = await photoSystem.db.getAllUniverses();
+    const lists = await Promise.all(
+      universes.map(u => photoSystem.db.getParticipantsByUniverse(u.id))
+    );
+
+    const participants = lists
+      .flat()
+      .filter(Boolean)
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      .map(p => ({
+        id: p.id,
+        universe_id: p.universe_id,
+        source_universe_id: p.source_universe_id || null,
+        status: p.status
+      }));
+
+    return {
+      status: 'success',
+      universes: universes.map(u => ({ id: u.id, name: u.name })),
+      participants
+    };
+  } catch (error) {
+    console.error('[Main] Erreur admin:simulator-data →', error);
+    return { status: 'error', error: error.message, universes: [], participants: [] };
+  }
+});
+
 ipcMain.handle('admin:search-photos', (event, filters) => {
   if (!photoSystemReady || !photoSystem?.admin) {
     return [];

@@ -59,6 +59,7 @@ const photoAPI = {
   // Admin
   admin: {
     getDashboard: () => ipcRenderer.invoke('admin:dashboard'),
+    getSimulatorData: () => ipcRenderer.invoke('admin:simulator-data'),
     getPhotoStats: () => ipcRenderer.invoke('admin:photo-stats'),
     getDisplayConfig: () => ipcRenderer.invoke('config:fetch-display'),
     searchPhotos: (filters) => ipcRenderer.invoke('admin:search-photos', filters),

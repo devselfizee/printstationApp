@@ -6,8 +6,6 @@
 
 import { isValidUniverseCode } from './universes.js';
 
-const $ = (selector) => document.querySelector(selector);
-
 // Modals partagés depuis qr.js (exposés sur window)
 function showInvalidQRModal() { window.showInvalidQRModal(); }
 function showNoPhotosModal() { window.showNoPhotosModal(); }
@@ -61,7 +59,19 @@ export function initDevSimulator() {
 // POPUP SIMULATOR
 // ============================================
 
+// Un seul popup à la fois : le chargement de la liste peut prendre quelques secondes sur une
+// grosse base, et chaque clic d'impatience empilait un popup de plus. Comme ils portaient
+// tous les mêmes id, seul le premier (caché sous les autres) recevait les clics.
+let popupLoading = false;
+
 async function showSimulatorPopup() {
+  if (popupLoading || document.getElementById('dev-simulator-modal')) return;
+  popupLoading = true;
+
+  // Retour visuel pendant le chargement
+  const devBtn = document.getElementById('dev-simulator-btn');
+  if (devBtn) devBtn.innerHTML = '⏳';
+
   const modal = document.createElement('div');
   modal.id = 'dev-simulator-modal';
   modal.className = 'dev-simulator-modal';
@@ -73,13 +83,18 @@ async function showSimulatorPopup() {
   const participantScanLetterMap = {}; // Map participant → lettre du QR d'origine (ex. I)
 
   try {
-    // ⭐ CORRECTION: Utiliser la bonne API
-    if (window.photoAPI?.admin?.getDashboard) {
-      const stats = await window.photoAPI.admin.getDashboard();
-
-      // ⭐ participants.list existe maintenant
-      participants = stats?.participants?.list || [];
-      universes = stats?.universes?.list || [];
+    // Liste légère dédiée au simulateur. getDashboard() calcule en plus les statistiques
+    // photo de chaque participant (une requête par participant) dont on n'a pas besoin ici.
+    if (window.photoAPI?.admin?.getSimulatorData || window.photoAPI?.admin?.getDashboard) {
+      if (window.photoAPI.admin.getSimulatorData) {
+        const data = await window.photoAPI.admin.getSimulatorData();
+        participants = data?.participants || [];
+        universes = data?.universes || [];
+      } else {
+        const stats = await window.photoAPI.admin.getDashboard();
+        participants = stats?.participants?.list || [];
+        universes = stats?.universes?.list || [];
+      }
 
       // 🆕 Créer une map participant → universe pour l'auto-sélection
       participants.forEach(p => {
@@ -91,10 +106,12 @@ async function showSimulatorPopup() {
 
       console.log('[DevSim] Participants chargés:', participants.length);
       console.log('[DevSim] Univers chargés:', universes.length);
-      console.log('[DevSim] Participant→Universe map:', participantUniverseMap);
     }
   } catch (error) {
     console.error('[DevSim] Erreur chargement participants:', error);
+  } finally {
+    popupLoading = false;
+    if (devBtn) devBtn.innerHTML = '⚙️';
   }
 
   // Créer la liste HTML des participants
@@ -155,12 +172,13 @@ async function showSimulatorPopup() {
 
   document.body.appendChild(modal);
 
-  const participantSelect = $('#devParticipantSelect');
-  const participantInput = $('#devParticipantId');
-  const universeSelect = $('#devUniverse');
-  const universeAutoLabel = $('#universeAutoLabel');
-  const simulateBtn = $('#devSimulateBtn');
-  const cancelBtn = $('#devCancelBtn');
+  // Recherche limitée à ce popup, jamais au document entier
+  const participantSelect = modal.querySelector('#devParticipantSelect');
+  const participantInput = modal.querySelector('#devParticipantId');
+  const universeSelect = modal.querySelector('#devUniverse');
+  const universeAutoLabel = modal.querySelector('#universeAutoLabel');
+  const simulateBtn = modal.querySelector('#devSimulateBtn');
+  const cancelBtn = modal.querySelector('#devCancelBtn');
 
   // 🆕 Fonction pour auto-sélectionner l'univers
   function autoSelectUniverse() {
