@@ -656,8 +656,11 @@ async function migrateSyncColumns() {
     }
 
     // Migration: Purge automatique
+    // Activée par défaut (photos de plus de 15 jours, à 03:00) pour qu'une borne ne remplisse
+    // pas son disque faute d'un réglage manuel. Ne concerne que les bases où la colonne
+    // n'existe pas encore : une borne déjà installée garde la valeur qu'elle a.
     if (!machineConfigColumns.includes('auto_purge_enabled')) {
-      await execAsync('ALTER TABLE machine_config ADD COLUMN auto_purge_enabled INTEGER DEFAULT 0');
+      await execAsync('ALTER TABLE machine_config ADD COLUMN auto_purge_enabled INTEGER DEFAULT 1');
       console.log('[DB] ✅ Colonne auto_purge_enabled ajoutée à machine_config');
     }
     if (!machineConfigColumns.includes('auto_purge_days')) {
