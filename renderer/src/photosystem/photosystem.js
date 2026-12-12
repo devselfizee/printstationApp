@@ -46,6 +46,14 @@ export function setDiskFullCallback(callback) {
 }
 
 /**
+ * Définir la fonction qui allège la copie locale d'une photo après téléchargement
+ * (fournie par main.js : elle repose sur nativeImage d'Electron)
+ */
+export function setImageOptimizer(optimizer) {
+  downloadService.setImageOptimizer(optimizer);
+}
+
+/**
  * ===== INITIALISATION =====
  */
 
@@ -327,5 +335,6 @@ export default {
   setParticipantSyncCallback,
   triggerParticipantSync,
   setDiskFullCallback,
+  setImageOptimizer,
   db, // Exposer le module db pour les opérations de commande
 };

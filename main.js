@@ -12,6 +12,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // ============================================
 import logger from './services/LoggerService.js';
 import { checkForUpdates } from './services/updater.js';
+import { optimizePhotoForKiosk, isPhotoOptimizationEnabled, getPhotoOptimizationSettings } from './services/PhotoOptimizer.js';
 import { resolveUniverseCode } from './renderer/src/photosystem/universeAliases.js';
 
 // Récupérer la version depuis package.json
@@ -1623,6 +1624,16 @@ app.on('ready', async () => {
               mainWindow.webContents.send('app:error', { code: 'DISK_FULL', availableMB });
             }
           });
+        }
+
+        // Copie locale allégée : la borne n'affiche que, l'impression part du fichier du serveur
+        if (photoSystem.setImageOptimizer) {
+          if (isPhotoOptimizationEnabled()) {
+            photoSystem.setImageOptimizer(optimizePhotoForKiosk);
+            logger.info('PHOTO_DL', 'Allègement des photos locales activé', getPhotoOptimizationSettings());
+          } else {
+            logger.info('PHOTO_DL', 'Allègement des photos locales désactivé (PHOTO_LOCAL_OPTIMIZE=false)');
+          }
         }
 
         // Démarrer les services de sync UNIQUEMENT si la config est complète

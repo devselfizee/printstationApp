@@ -280,8 +280,11 @@ class LoggerService {
     this.write('DEBUG', 'PHOTO_DL', `Début téléchargement photo ${photoId}`, { url });
   }
 
-  logPhotoDownloadSuccess(photoId, filePath, size) {
-    this.write('INFO', 'PHOTO_DL', `Photo téléchargée: ${photoId}`, { filePath, size });
+  // size : poids du fichier gardé sur le disque ; downloadedSize : poids reçu du serveur
+  logPhotoDownloadSuccess(photoId, filePath, size, downloadedSize = null) {
+    const data = { filePath, size };
+    if (downloadedSize !== null) data.downloadedSize = downloadedSize;
+    this.write('INFO', 'PHOTO_DL', `Photo téléchargée: ${photoId}`, data);
   }
 
   logPhotoDownloadError(photoId, error) {
