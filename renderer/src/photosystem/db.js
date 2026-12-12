@@ -1204,6 +1204,37 @@ export async function getFailedPhotos(limit = 500) {
 }
 
 /**
+ * Photos qui attendent leur téléchargement : jamais commencées (pending) ou restées en cours
+ * (downloading). Les plus récentes d'abord : ce sont celles qu'un client vient chercher.
+ */
+export async function getPhotosAwaitingDownload(limit = 500) {
+  return allAsync(
+    `SELECT id, status FROM photos
+     WHERE status IN ('pending', 'downloading')
+     ORDER BY created_at DESC
+     LIMIT ?`,
+    [limit]
+  );
+}
+
+/**
+ * Nombre de photos pas encore sur le disque, par statut (journal de l'état de la file).
+ */
+export async function getDownloadBacklogCounts() {
+  const rows = await allAsync(
+    `SELECT status, COUNT(*) as count FROM photos
+     WHERE status IN ('pending', 'downloading', 'failed_temp', 'failed_long_retry', 'error')
+     GROUP BY status`
+  );
+
+  const counts = { pending: 0, downloading: 0, failed_temp: 0, failed_long_retry: 0, error: 0 };
+  for (const row of rows) {
+    counts[row.status] = row.count;
+  }
+  return counts;
+}
+
+/**
  * Marquer une photo comme téléchargement en cours
  */
 export async function markPhotoDownloading(photoId) {

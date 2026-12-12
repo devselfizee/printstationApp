@@ -18,9 +18,6 @@ import { resolveUniverseCode } from './renderer/src/photosystem/universeAliases.
 const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
 const APP_VERSION = packageJson.version;
 
-// Initialiser le logger avec la version de l'app
-logger.init(APP_VERSION);
-
 // ============================================
 // GESTION INSTANCE UNIQUE
 // ============================================
@@ -28,13 +25,19 @@ logger.init(APP_VERSION);
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
-  // Une autre instance existe déjà, quitter cette nouvelle instance
+  // Une autre instance existe déjà, quitter cette nouvelle instance. Le logger n'est pas
+  // initialisé ici : ce lancement refusé écrivait un faux « DÉMARRAGE DE L'APPLICATION »
+  // dans le log de l'instance qui tourne, alors que rien n'avait redémarré.
   console.log('[Main] Une instance est déjà en cours d\'exécution. Fermeture...');
   app.quit();
 } else {
+  // Initialiser le logger avec la version de l'app
+  logger.init(APP_VERSION);
+
   // Écouter quand une autre instance essaie de se lancer
   app.on('second-instance', (event, commandLine, workingDirectory) => {
     console.log('[Main] Tentative de lancement d\'une seconde instance détectée');
+    logger.warn('APP', 'Second lancement de l\'application refusé : elle tourne déjà. Pour la relancer, la fermer d\'abord.');
     // Restaurer et focus la fenêtre existante
     if (mainWindow) {
       if (mainWindow.isMinimized()) {
