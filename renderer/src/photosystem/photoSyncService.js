@@ -21,6 +21,12 @@ import * as fs from 'fs/promises';
 const CONFIG = {
   SYNC_INTERVAL_MS: 30000,
   SYNC_TIMEOUT_MS: 10000,
+  // Le serveur répond par lots (50 photos). Tant qu'un lot contient des photos, le suivant est
+  // demandé aussitôt au lieu d'attendre le prochain cycle de 30 s.
+  FOLLOW_UP_DELAY_MS: 1000,
+  MAX_FOLLOW_UPS: 40,
+  // Au démarrage, on ne remonte jamais plus loin que ce nombre de jours
+  MAX_CATCHUP_DAYS: 7,
 };
 
 let API_BASE_URL = process.env.PHOTO_API_URL;
@@ -53,6 +59,9 @@ let syncInterval = null;
 let lastGlobalSync = null;
 let lastGlobalId = 0;
 let isSyncing = false;
+let serviceRunning = false;
+let followUpCount = 0;
+let followUpTimer = null;
 let syncStats = {
   totalRuns: 0,
   successfulRuns: 0,
@@ -65,6 +74,12 @@ let syncStats = {
  * Démarrer le service
  */
 export async function startSyncService() {
+  // main.js peut demander le démarrage deux fois (lancement, puis enregistrement de la config)
+  if (serviceRunning) {
+    return;
+  }
+  serviceRunning = true;
+
   console.log('[PhotoSync] Service démarrage...');
   logger.info('PHOTO_SYNC', 'Service de synchronisation démarré');
 
@@ -79,12 +94,16 @@ export async function startSyncService() {
   try {
     const syncState = await db.getSyncState();
     if (syncState) {
-      lastGlobalSync = syncState.last_sync;
-      lastGlobalId = syncState.last_id || 0;
-      console.log(`[PhotoSync] 🔄 Curseur restauré: lastSync=${lastGlobalSync}, lastId=${lastGlobalId}`);
+      const start = pickStartupCursor(syncState);
+      lastGlobalSync = start.lastSync;
+      lastGlobalId = start.lastId;
+      console.log(`[PhotoSync] 🔄 Curseur restauré (${start.mode}): lastSync=${lastGlobalSync}, lastId=${lastGlobalId}`);
       logger.info('PHOTO_SYNC', 'Curseur de pagination restauré', {
         lastSync: lastGlobalSync,
-        lastId: lastGlobalId
+        lastId: lastGlobalId,
+        mode: start.mode,
+        savedLastSync: syncState.last_sync,
+        savedLastId: syncState.last_id
       });
     }
   } catch (error) {
@@ -98,9 +117,42 @@ export async function startSyncService() {
   }
 
   await performSync();
-  
+
+  if (!serviceRunning) {
+    return; // arrêté pendant le démarrage
+  }
+
   syncInterval = setInterval(performSync, CONFIG.SYNC_INTERVAL_MS);
   console.log(`[PhotoSync] Service actif (interval: ${CONFIG.SYNC_INTERVAL_MS}ms)`);
+}
+
+/**
+ * Choisir d'où repartir au démarrage.
+ *
+ * Sans curseur, le serveur ne liste que les photos créées depuis minuit. Une photo créée la
+ * veille après le dernier passage de la borne n'était donc jamais découverte. On repart du
+ * curseur enregistré s'il date d'avant aujourd'hui, et de minuit sinon : relister la journée
+ * à chaque démarrage rattrape une photo que le curseur aurait dépassée (les photos déjà
+ * connues sont ignorées).
+ */
+export function pickStartupCursor(syncState, nowMs = Date.now()) {
+  const savedSync = Number(syncState?.last_sync);
+  if (!Number.isFinite(savedSync) || savedSync <= 0) {
+    return { lastSync: null, lastId: 0, mode: 'aucun curseur enregistré' };
+  }
+
+  const midnight = new Date(nowMs);
+  midnight.setHours(0, 0, 0, 0);
+  const midnightSec = Math.floor(midnight.getTime() / 1000);
+  const oldestSec = Math.floor(nowMs / 1000) - CONFIG.MAX_CATCHUP_DAYS * 86400;
+
+  if (savedSync >= midnightSec) {
+    return { lastSync: midnightSec, lastId: 0, mode: 'reprise depuis minuit' };
+  }
+  if (savedSync < oldestSec) {
+    return { lastSync: oldestSec, lastId: 0, mode: `reprise limitée à ${CONFIG.MAX_CATCHUP_DAYS} jours` };
+  }
+  return { lastSync: savedSync, lastId: Number(syncState.last_id) || 0, mode: 'reprise depuis le curseur enregistré' };
 }
 
 /**
@@ -166,9 +218,14 @@ async function resumePendingDownloads() {
 }
 
 export function stopSyncService() {
+  serviceRunning = false;
   if (syncInterval) {
     clearInterval(syncInterval);
     syncInterval = null;
+  }
+  if (followUpTimer) {
+    clearTimeout(followUpTimer);
+    followUpTimer = null;
   }
   console.log('[PhotoSync] Service arrêté');
 }
@@ -195,9 +252,24 @@ async function performSync() {
 
     const syncPromise = performSyncInternal();
 
-    await Promise.race([syncPromise, timeoutPromise]);
+    const outcome = await Promise.race([syncPromise, timeoutPromise]);
+
+    // Le lot contenait des photos : il en reste peut-être. Demander la suite tout de suite,
+    // sinon la borne ne découvre qu'un lot toutes les 30 s.
+    if (outcome?.received > 0 && outcome.cursorAdvanced && followUpCount < CONFIG.MAX_FOLLOW_UPS) {
+      followUpCount++;
+      if (serviceRunning && !followUpTimer) {
+        followUpTimer = setTimeout(() => {
+          followUpTimer = null;
+          performSync();
+        }, CONFIG.FOLLOW_UP_DELAY_MS);
+      }
+    } else {
+      followUpCount = 0;
+    }
 
   } catch (error) {
+    followUpCount = 0;
     console.error('[PhotoSync] ❌ Erreur sync:', error.message);
     logger.error('PHOTO_SYNC', `Erreur cycle sync #${syncStats.totalRuns}`, {
       error: error.message,
@@ -212,6 +284,7 @@ async function performSync() {
 
 async function performSyncInternal() {
   const previousSync = lastGlobalSync;
+  const previousId = lastGlobalId;
   console.log('[PhotoSync] 📡 Appel API...');
   const response = await fetchAllPhotosFromAPI(lastGlobalSync, lastGlobalId);
 
@@ -222,7 +295,7 @@ async function performSyncInternal() {
       responseKeys: response ? Object.keys(response) : 'null'
     });
     syncStats.failedRuns++;
-    return;
+    return { received: 0, cursorAdvanced: false };
   }
 
   console.log(`[PhotoSync] 📥 Reçu: ${response.photos.length} photos`);
@@ -252,15 +325,6 @@ async function performSyncInternal() {
     lastGlobalId = response.lastId;
   }
 
-  // ⭐ Persister le curseur en DB pour survivre aux redémarrages
-  if (response.lastSync || response.lastId) {
-    try {
-      await db.saveSyncState(lastGlobalSync, lastGlobalId);
-    } catch (error) {
-      console.error('[PhotoSync] Erreur sauvegarde curseur:', error.message);
-    }
-  }
-
   let totalAdded = 0;
   let totalUpdated = 0;
   let totalSkipped = 0;
@@ -272,6 +336,18 @@ async function performSyncInternal() {
     if (result.updated) totalUpdated++;
     if (result.skipped) totalSkipped++;
     if (result.error) totalErrors++;
+  }
+
+  // ⭐ Persister le curseur en DB pour survivre aux redémarrages. Après le traitement du lot,
+  // et seulement s'il est passé sans erreur : un lot interrompu ou en erreur sera redemandé
+  // au prochain démarrage au lieu d'être sauté.
+  if ((response.lastSync || response.lastId) && totalErrors === 0) {
+    try {
+      await db.saveSyncState(lastGlobalSync, lastGlobalId);
+    } catch (error) {
+      console.error('[PhotoSync] Erreur sauvegarde curseur:', error.message);
+      logger.error('PHOTO_SYNC', 'Erreur sauvegarde curseur', { error: error.message });
+    }
   }
 
   syncStats.photosDiscovered += totalAdded;
@@ -290,6 +366,11 @@ async function performSyncInternal() {
   } else {
     console.log(`[PhotoSync] ✅ Aucune nouvelle`);
   }
+
+  return {
+    received: response.photos.length,
+    cursorAdvanced: lastGlobalSync !== previousSync || lastGlobalId !== previousId
+  };
 }
 
 async function fetchAllPhotosFromAPI(lastSync, lastId = 0) {
@@ -386,7 +467,9 @@ async function processRemotePhoto(remotePhoto) {
         if (existing.checksum !== remotePhoto.checksum) {
           console.log(`[PhotoSync] 🔄 ${remotePhoto.id}: checksum changé, re-téléchargement`);
 
-          // Forcer le re-téléchargement
+          // Forcer le re-téléchargement, en attendant le NOUVEAU checksum : avec l'ancien, le
+          // fichier retéléchargé échouait à la vérification à chaque tentative.
+          await db.updatePhotoChecksum(remotePhoto.id, remotePhoto.checksum);
           await db.updatePhotoStatus(remotePhoto.id, 'pending');
           await downloadService.enqueueDownload(remotePhoto.id);
 
@@ -398,7 +481,26 @@ async function processRemotePhoto(remotePhoto) {
         return result;
       }
 
-      // En attente ou erreur
+      // En attente ou erreur. Si le serveur annonce maintenant un autre checksum (calculé la
+      // première fois sur un fichier absent ou encore en cours d'écriture), on le reprend :
+      // sinon la photo échoue à la vérification à chaque tentative, sans fin.
+      if (
+        remotePhoto.checksum &&
+        existing.checksum !== remotePhoto.checksum &&
+        existing.status !== 'purged' &&
+        existing.purged !== 1
+      ) {
+        await db.updatePhotoChecksum(remotePhoto.id, remotePhoto.checksum);
+        logger.warn('PHOTO_SYNC', `Checksum corrigé par le serveur pour la photo ${remotePhoto.id}`, {
+          photoId: remotePhoto.id,
+          status: existing.status,
+          previous: existing.checksum,
+          current: remotePhoto.checksum
+        });
+        result.updated = true;
+        return result;
+      }
+
       result.skipped = true;
       return result;
     }

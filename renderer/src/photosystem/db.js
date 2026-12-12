@@ -1987,7 +1987,9 @@ export async function getSyncState() {
 }
 
 export async function saveSyncState(lastSync, lastId) {
-  return execAsync(
+  // runAsync et non execAsync : ce dernier ignore les paramètres, la ligne était donc écrite
+  // avec last_sync et last_id à NULL et le curseur n'était jamais retrouvé au démarrage.
+  return runAsync(
     `INSERT OR REPLACE INTO sync_state (id, last_sync, last_id, updated_at)
      VALUES (1, ?, ?, CURRENT_TIMESTAMP)`,
     [lastSync, lastId]
