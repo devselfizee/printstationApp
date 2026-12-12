@@ -11,6 +11,7 @@ import * as db from './db.js';
 import { resolveUniverseCode } from './universeAliases.js';
 import { loadUniverse } from './universeService.js';
 import { triggerParticipantSync } from './photosystem.js';
+import { prioritizeParticipant } from './photoDownloadService.js';
 
 // ⭐ Callbacks pour les mises à jour (IPC)
 let onPhotosUpdated = null;
@@ -168,6 +169,12 @@ export async function handleQRCodeScan(qrContent) {
     // ⭐ Enregistrer le scan dans scan_stories
     await db.addScanStory(participantId, universeId, scannedCode);
     console.log('[PhotoDisplay] Scan enregistré dans scan_stories');
+
+    // Le client est devant la borne : ses photos pas encore téléchargées passent en tête de
+    // file. Sans attendre le résultat, le scan ne doit pas en être ralenti.
+    prioritizeParticipant(participantId).catch(error => {
+      console.error('[PhotoDisplay] Erreur priorisation téléchargements:', error.message);
+    });
 
     // ⭐ Charger les photos initiales
     const photos = await loadParticipantPhotos(participantId);
